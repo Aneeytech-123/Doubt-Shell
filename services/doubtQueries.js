@@ -9,7 +9,10 @@ const DOUBT_SELECT = `
          u.class_name AS author_class, u.division AS author_division,
          s.code AS subject_code, s.name AS subject_name,
          r.full_name AS resolved_by_name,
-         (SELECT COUNT(*) FROM answers a WHERE a.doubt_id = d.id) AS reply_count
+         (SELECT COUNT(*) FROM answers a WHERE a.doubt_id = d.id) AS reply_count,
+         (SELECT aa.answer_id FROM accepted_answers aa WHERE aa.doubt_id = d.id) AS accepted_answer_id,
+         (SELECT group_concat(t.name, char(31)) FROM doubt_tags dt JOIN tags t ON t.id = dt.tag_id
+           WHERE dt.doubt_id = d.id) AS tag_list
   FROM doubts d
   JOIN users u    ON u.id = d.author_id
   JOIN subjects s ON s.id = d.subject_id
@@ -20,6 +23,11 @@ function canResolve(doubtAuthorId, user) {
   return user.id === doubtAuthorId || user.role === 'professor';
 }
 
+/** Tags come back from SQL as one string joined with an invisible separator. */
+function splitTags(list) {
+  return list ? list.split(String.fromCharCode(31)).sort((a, b) => a.localeCompare(b)) : [];
+}
+
 function formatDoubt(row, currentUser) {
   return {
     id: row.id,
@@ -27,6 +35,8 @@ function formatDoubt(row, currentUser) {
     description: row.description,
     status: row.status,
     replyCount: row.reply_count,
+    acceptedAnswerId: row.accepted_answer_id || null,
+    tags: splitTags(row.tag_list),
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
     resolvedBy: row.resolved_by_name || null,
@@ -40,6 +50,7 @@ function formatDoubt(row, currentUser) {
     },
     isMine: row.author_id === currentUser.id,
     canResolve: canResolve(row.author_id, currentUser),
+    canAccept: canResolve(row.author_id, currentUser), // same rule: the asker or a professor
   };
 }
 

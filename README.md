@@ -60,11 +60,26 @@ It is built with plain **HTML5, CSS3 and vanilla JavaScript** on the frontend an
 - **Middle — Unanswered doubts:** every unresolved doubt with title, full description, author, class-division, date and time, reply count, a quick-answer box and a *Mark resolved* button for the author or a professor.
 - **Right — All doubts:** every doubt in the subject, newest first, with keyword search and filters (All / Unanswered / Answered / Resolved). Clicking a doubt opens its discussion.
 - **Discussion view:** question details, all answers with author names, roles and timestamps, a reply box and resolved / unresolved status. Professor replies are highlighted.
-- **Ask a Doubt** form: title and description only. The subject comes from the room and the author, class and division come from the logged-in account.
+- **Ask a Doubt** form: title, description and up to 3 optional tags. The subject comes from the room and the author, class and division come from the logged-in account.
+
+**Upvotes and accepted answers**
+- Room members can **upvote** helpful answers (once per answer, not their own) and take the vote back.
+- The student who asked, or a professor, can mark one answer as **Accepted**. It is highlighted and shown first; the other answers are sorted by votes.
+- The answer's author gets an "accepted" notification. Doubts with an accepted answer are marked in both lists.
+
+**Tags and professor insights**
+- Doubts can carry up to 3 **tags** such as "Unit 3" or "Exam". Existing tags are suggested while typing.
+- Clicking a tag, or a tag chip above the "All doubts" list, filters the room by that topic.
+- Professors get an **Insights** panel per subject: totals, average time to the first answer, how many doubts a professor answered, a bar chart of the most-asked topics (open vs resolved) and the doubts waiting longest for an answer.
+
+**Live updates**
+- New doubts, answers, votes, accepted answers, status changes and room joins appear in every open browser **instantly, without refreshing**, using **Server-Sent Events** (`EventSource`).
+- The notification badge and the notifications page update live too. A "Live" indicator in the room shows the connection state, and the browser reconnects automatically.
+- Text you are typing in an answer box is kept when the lists refresh.
 - On tablets and phones the three columns become accessible tabs.
 
 **Notifications**
-- In-app notification when someone answers your doubt, a separate type when a professor responds, and one when a professor resolves your doubt.
+- In-app notification when someone answers your doubt, a separate type when a professor responds, one when a professor resolves your doubt, and one when your answer is accepted.
 - Stored in the database, with an unread badge in the navigation bar and a notifications page.
 - Optional email copies through Nodemailer when SMTP is configured. Everything still works without SMTP.
 
@@ -144,11 +159,13 @@ doubt-shell/
 │   ├── subjects.js         # Dashboard cards, rooms, join/leave, list & create doubts
 │   ├── doubts.js           # Discussion view, answers, resolve/reopen
 │   ├── notifications.js    # List, unread count, mark read
+│   ├── events.js           # Live updates stream (Server-Sent Events)
 │   └── pages.js            # Serves the HTML pages, protects private ones
 ├── services/
 │   ├── doubtQueries.js     # Shared SQL for doubts + permission helper
 │   ├── mailer.js           # Optional Nodemailer email sending
-│   └── notifications.js    # Creates notifications (+ email)
+│   ├── events.js           # In-memory event bus for live updates
+│   └── notifications.js    # Creates notifications (+ email, + live badge update)
 ├── utils/
 │   └── validate.js         # Server-side validation rules
 ├── scripts/
@@ -211,7 +228,11 @@ sessions (sid PK, sess JSON, expires) — login sessions
 | `subject_participants` | Who joined which room (many-to-many) | Composite primary key stops duplicate joins |
 | `doubts` | Questions in a room | Belongs to one subject and one author; `status` is `unanswered`, `answered` or `resolved` |
 | `answers` | Replies to a doubt | One doubt has many answers; deleted with the doubt (`ON DELETE CASCADE`) |
-| `notifications` | In-app alerts | Belongs to the receiving user; `is_read` flag |
+| `notifications` | In-app alerts | Belongs to the receiving user; `is_read` flag; types `answer`, `professor_answer`, `resolved`, `accepted` |
+| `answer_votes` | Upvotes on answers | Composite primary key `(answer_id, user_id)`: one vote per user per answer |
+| `accepted_answers` | The accepted answer of a doubt | `doubt_id` is the primary key, so a doubt can have only one |
+| `tags` | Topic labels per subject | `UNIQUE (subject_id, name)`, case-insensitive (`COLLATE NOCASE`) |
+| `doubt_tags` | Which doubts have which tags (many-to-many) | Composite primary key `(doubt_id, tag_id)` |
 | `sessions` | Login sessions | Lets users stay logged in after a server restart |
 
 Indexes are created for the most common lookups: doubts by subject and date, doubts by subject and status, answers by doubt, participants by subject and unread notifications by user.
@@ -232,11 +253,16 @@ All endpoints return JSON. Requests other than `GET` must include the `X-CSRF-To
 | GET | `/api/subjects` | Dashboard cards with counts | Logged in |
 | GET | `/api/subjects/:code` | Room details and participants | Logged in |
 | POST / DELETE | `/api/subjects/:code/join` | Join / leave a room | Logged in |
-| GET | `/api/subjects/:code/doubts?status=&q=` | List doubts (`all`, `unresolved`, `unanswered`, `answered`, `resolved`) with search | Logged in |
-| POST | `/api/subjects/:code/doubts` | Ask a doubt | Room members |
+| GET | `/api/subjects/:code/doubts?status=&q=&tag=` | List doubts (`all`, `unresolved`, `unanswered`, `answered`, `resolved`) with search and tag filter | Logged in |
+| POST | `/api/subjects/:code/doubts` | Ask a doubt. Body: `title`, `description`, optional `tags` (array or comma-separated, max 3) | Room members |
+| GET | `/api/subjects/:code/tags` | Tags used in the room with doubt counts | Logged in |
+| GET | `/api/subjects/:code/insights` | Totals, timing, most-asked tags, oldest unanswered doubts | Professors |
 | GET | `/api/doubts/:id` | Doubt + all answers | Logged in |
 | POST | `/api/doubts/:id/answers` | Post an answer | Room members |
 | PATCH | `/api/doubts/:id/resolve` | `{ "resolved": true/false }` resolve or reopen | Author or professor |
+| POST / DELETE | `/api/doubts/:id/answers/:answerId/vote` | Upvote / remove your upvote | Room members (not your own answer) |
+| PATCH | `/api/doubts/:id/accept` | `{ "answerId": 5 }` accept, `{ "answerId": null }` clear | Author or professor |
+| GET | `/api/events` | Live updates stream (`text/event-stream`) | Logged in |
 | GET | `/api/notifications` | Your notifications | Logged in |
 | GET | `/api/notifications/unread-count` | Unread count | Logged in |
 | PATCH | `/api/notifications/:id/read` | Mark one as read | Owner only |
@@ -356,6 +382,10 @@ The tests use a temporary in-memory database, so your real data is never touched
 - Unauthorized access returning 401 / redirecting, CSRF rejection, cookie flags and security headers
 - Every internal link in the HTML pages loading correctly
 - Data and login sessions persisting after a server restart
+- Upvotes (once per user, not your own answer, members only), vote ordering, accepting / replacing / clearing an accepted answer and its notification
+- Tags (limit, validation, de-duplication, per-subject tags, filtering) and professor-only insights
+- Live updates: the event stream requires login, pushes room changes with IDs only, sends notifications only to their owner and unsubscribes when the tab closes
+- Upgrading a database created by the previous version without losing data
 
 **Manual checklist** (for the demo):
 - [ ] Landing page → Student Login / Professor Login / Register links work
@@ -366,6 +396,9 @@ The tests use a temporary in-memory database, so your real data is never touched
 - [ ] Mark the doubt resolved; it leaves the middle column and shows "Resolved" on the right
 - [ ] Restart the server (`Ctrl + C`, `npm start`) and confirm everything is still there
 - [ ] Resize the browser below 1100px; the columns become tabs
+- [ ] With two windows on the same room, post a doubt in one; it appears in the other without refreshing
+- [ ] Upvote an answer, then accept it as the asker; it moves to the top and its author is notified
+- [ ] Ask a doubt with tags, click a tag to filter, then open **Insights** as a professor
 
 ## Security measures
 
@@ -413,14 +446,13 @@ Add your own screenshots to `docs/screenshots/` and replace these placeholders.
 ## Future enhancements
 
 - Admin web panel for approving professors and managing subjects
-- Upvoting answers and marking an "accepted answer"
 - Image and file attachments (diagrams, code screenshots)
 - Code blocks and formatting in questions (Markdown with safe sanitising)
-- Real-time updates with WebSockets instead of refreshing lists
+- Two-way real-time features (typing indicators, chat) with WebSockets; live updates already use Server-Sent Events
 - Password reset by email
 - Pagination for large rooms
-- Tags (e.g. "Unit 3", "Exam") and per-professor subject assignment
-- Analytics for professors: most-asked topics per subject
+- Per-professor subject assignment
+- Live updates across several server instances (would need a shared message broker such as Redis)
 
 ## Project documents
 

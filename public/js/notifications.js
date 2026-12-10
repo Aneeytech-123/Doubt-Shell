@@ -5,7 +5,7 @@
 
   const list = document.getElementById('notif-list');
   const summary = document.getElementById('notif-summary');
-  const icons = { answer: 'message-square', professor_answer: 'presentation', resolved: 'circle-check' };
+  const icons = { answer: 'message-square', professor_answer: 'presentation', resolved: 'circle-check', accepted: 'badge-check' };
 
   async function markRead(id) {
     await api(`/api/notifications/${id}/read`, { method: 'PATCH' });
@@ -64,4 +64,9 @@
   } catch (err) {
     DB.showAlert(document.getElementById('notif-alert'), err.message);
   }
+
+  // Live update: a new notification appears without refreshing the page.
+  DB.onLive((type) => {
+    if (type === 'notification') load().catch(() => {});
+  });
 })();

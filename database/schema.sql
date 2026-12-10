@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   user_id    INTEGER NOT NULL REFERENCES users(id)  ON DELETE CASCADE,  -- who receives it
   actor_id   INTEGER          REFERENCES users(id)  ON DELETE SET NULL, -- who caused it
   doubt_id   INTEGER          REFERENCES doubts(id) ON DELETE CASCADE,
-  type       TEXT    NOT NULL CHECK (type IN ('answer', 'professor_answer', 'resolved')),
+  type       TEXT    NOT NULL CHECK (type IN ('answer', 'professor_answer', 'resolved', 'accepted')),
   message    TEXT    NOT NULL,
   is_read    INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
   created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -88,6 +88,39 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires INTEGER NOT NULL       -- milliseconds since 1970
 );
 
+-- 8. ANSWER_VOTES — one upvote per user per answer (composite primary key).
+CREATE TABLE IF NOT EXISTS answer_votes (
+  answer_id  INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+  created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (answer_id, user_id)
+);
+
+-- 9. ACCEPTED_ANSWERS — at most one accepted answer per doubt
+--    (doubt_id is the primary key, so a second row for the same doubt is impossible).
+CREATE TABLE IF NOT EXISTS accepted_answers (
+  doubt_id    INTEGER PRIMARY KEY REFERENCES doubts(id)  ON DELETE CASCADE,
+  answer_id   INTEGER NOT NULL    REFERENCES answers(id) ON DELETE CASCADE,
+  accepted_by INTEGER             REFERENCES users(id)   ON DELETE SET NULL,
+  accepted_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- 10. TAGS — topic labels, one list per subject (e.g. "Unit 3", "Exam").
+CREATE TABLE IF NOT EXISTS tags (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL COLLATE NOCASE,
+  created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (subject_id, name)
+);
+
+-- 11. DOUBT_TAGS — many-to-many link between doubts and tags.
+CREATE TABLE IF NOT EXISTS doubt_tags (
+  doubt_id INTEGER NOT NULL REFERENCES doubts(id) ON DELETE CASCADE,
+  tag_id   INTEGER NOT NULL REFERENCES tags(id)   ON DELETE CASCADE,
+  PRIMARY KEY (doubt_id, tag_id)
+);
+
 -- Indexes make the most common lookups fast.
 CREATE INDEX IF NOT EXISTS idx_doubts_subject_created ON doubts (subject_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_doubts_subject_status  ON doubts (subject_id, status);
@@ -96,3 +129,5 @@ CREATE INDEX IF NOT EXISTS idx_answers_doubt          ON answers (doubt_id, crea
 CREATE INDEX IF NOT EXISTS idx_participants_subject   ON subject_participants (subject_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user     ON notifications (user_id, is_read, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires       ON sessions (expires);
+CREATE INDEX IF NOT EXISTS idx_votes_user             ON answer_votes (user_id);
+CREATE INDEX IF NOT EXISTS idx_doubt_tags_tag         ON doubt_tags (tag_id);

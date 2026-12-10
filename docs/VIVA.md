@@ -215,4 +215,44 @@ The doubt and answer routes ignore any `authorId`, name, class or division in th
 With Node's built-in test runner and Supertest, which sends real HTTP requests to the app using an in-memory database. Tests cover registration, login, roles, duplicates, rooms, doubts, answers, filtering, resolving, notifications, CSRF, unauthorized access, navigation links and persistence after restart.
 
 **56. What would you improve?**
-Real-time updates with WebSockets, an admin web panel, file attachments, accepted answers and upvotes, password reset by email and pagination.
+An admin web panel, file attachments, password reset by email, pagination, and live updates that work across several server instances.
+
+---
+
+## Added features: votes, live updates, tags and insights
+
+**57. How do upvotes work, and how do you stop someone voting twice?**
+Votes are rows in `answer_votes` with a composite primary key `(answer_id, user_id)`. The database itself rejects a second row for the same pair, and the route uses `INSERT OR IGNORE`, so a double click is harmless. The route also refuses votes on your own answer and votes from people who have not joined the room. The vote count is computed with `COUNT(*)`, never stored.
+
+**58. Why is the accepted answer a separate table instead of a column on `doubts`?**
+`accepted_answers` has `doubt_id` as its primary key, so a doubt can only ever have one accepted answer. It also avoids altering the existing `doubts` table: `CREATE TABLE IF NOT EXISTS` adds it to old databases automatically. Accepting again uses an UPSERT (`INSERT … ON CONFLICT (doubt_id) DO UPDATE`).
+
+**59. Who can accept an answer?**
+The same people who can resolve the doubt: its author or a professor (`canResolve`). The answer must belong to that doubt, otherwise the API returns 404.
+
+**60. What are Server-Sent Events?**
+A standard way for a server to push messages to the browser over one long-lived HTTP response with the `text/event-stream` content type. The browser uses `new EventSource('/api/events')`; each message is `event: name` and `data: {...}` followed by a blank line. The browser reconnects automatically, and the session cookie is sent like on any request.
+
+**61. Why SSE and not WebSockets or polling?**
+Our updates only go one way, server to browser. SSE works over plain HTTP, needs no extra library, reconnects by itself and passes through the same session and security middleware. WebSockets are two-way and would need a package such as `ws`. Polling (asking every few seconds) wastes requests and is slower to show changes.
+
+**62. What does the server send over the stream? Is it secure?**
+Only IDs and codes, e.g. `{"subject":"CN","action":"answer-posted","doubtId":12}`. The page then re-fetches the data through the normal API, which still checks permissions. The stream requires login, and personal events (notification counts) go only to their owner (`canReceive`).
+
+**63. How does the server know who to send events to?**
+`services/events.js` is a small event bus built on Node's `EventEmitter`. Every open stream subscribes; routes call `publish()` after a change; each stream forwards events its user may receive. When the tab closes, `req.on('close')` unsubscribes. A comment line every 25 s keeps proxies from closing the idle connection.
+
+**64. What happens to an answer I'm typing when a live update arrives?**
+The text is saved in memory as you type (keyed by the doubt) and restored after the lists re-render, and the cursor stays in the same box. Several quick events are grouped into one refresh (debouncing, 300 ms).
+
+**65. How are tags stored?**
+In a many-to-many relationship: `tags` (one list per subject, `UNIQUE (subject_id, name)` with `COLLATE NOCASE`) and the link table `doubt_tags` with a composite primary key. A doubt and its tags are inserted in one transaction.
+
+**66. How are the professor insights calculated?**
+With SQL aggregation: `COUNT` and `SUM(status = …)` for totals, `GROUP BY tag` for the most-asked topics, and `julianday()` differences between a doubt and its first answer (`MIN(created_at)`) for the average response time. The route uses `requireRole('professor')`, so students get 403.
+
+**67. How did you draw the chart without a library?**
+Each bar is a plain element whose width is set from JavaScript (`element.style.width = '40%'`). Our Content-Security-Policy blocks inline `style="…"` attributes, but setting styles through the DOM is allowed. Each bar also has an `aria-label` with the numbers, so the chart is readable without colour.
+
+**68. You added tables. What about databases created by the old version?**
+New tables are created automatically by `CREATE TABLE IF NOT EXISTS`. SQLite cannot change a CHECK constraint, so `migrate()` in `database/db.js` rebuilds the `notifications` table once, in a transaction, to allow the new `accepted` type, copying every existing row.

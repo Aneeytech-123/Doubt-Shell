@@ -41,6 +41,22 @@ Log in as `demo.student1@example.com`. Point out the three subject cards with pa
 7. Use the search box and filter chips (Unanswered / Answered / Resolved).
 8. Click **Leave room** / **Join room** and watch the participant count change.
 
+## 5b. New features (3 min)
+**Live updates**
+1. Put two windows side by side, both on **DAA**: Demo Student One in one, Demo Professor in the other. Point out the green **Live** indicator under the room name.
+2. In the student window, ask a doubt with tags `Graphs, Exam`. It appears in the professor's window within a second, without refreshing.
+> "This uses Server-Sent Events: the browser keeps one HTTP connection open with `EventSource`, and the server pushes a small message whenever the room changes."
+
+**Upvotes and accepted answers**
+3. As the professor, answer the new doubt. In the student window, open the discussion: the answer is already there.
+4. Open the demo WT doubt *"What does express.json() do?"*: the answer shows a vote count and an **Accepted answer** badge.
+5. In the DAA doubt, as Demo Student One, click **Accept answer** on the professor's reply. It moves to the top and turns green; the professor's bell updates live.
+
+**Tags and insights**
+6. Click the **Exam** tag chip above "All doubts" to filter by topic; click it again to clear.
+7. In the professor window, click **Insights**: totals, average time to first answer, the most-asked topics bar chart (amber = open, green = resolved) and the doubts waiting longest.
+> "These numbers come from SQL aggregation: `COUNT`, `GROUP BY` and `julianday` for the time difference."
+
 ## 6. Responsive design (30 s)
 Open DevTools → toggle device toolbar → iPhone size. The three columns become tabs.
 
@@ -55,4 +71,4 @@ Run `npm test` and show all tests passing. Briefly show:
 - `public/js/common.js` — `textContent` used to prevent XSS
 
 ## 9. Conclusion
-> "DoubtBridge covers HTML forms, CSS Grid and media queries, DOM manipulation with fetch, a REST API in Express, middleware, sessions, bcrypt, role-based authorization and a normalised SQLite database. Future work includes real-time updates, file attachments and an admin panel."
+> "DoubtBridge covers HTML forms, CSS Grid and media queries, DOM manipulation with fetch, a REST API in Express, middleware, sessions, bcrypt, role-based authorization, live updates with Server-Sent Events and a normalised SQLite database. Future work includes file attachments, an admin panel and password reset."

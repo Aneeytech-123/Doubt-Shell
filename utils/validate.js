@@ -78,6 +78,34 @@ function validateAnswer(body) {
   return { data: { body: text }, errors };
 }
 
+const MAX_TAGS = 3;
+const TAG_RE = /^[\p{L}\p{N}][\p{L}\p{N} .+#&-]*$/u;
+
+/**
+ * Tags are optional: an array (or a comma-separated string) of up to 3 short
+ * labels such as "Unit 3" or "Exam". Duplicates are removed ignoring case.
+ */
+function validateTags(value) {
+  const errors = {};
+  let raw = [];
+  if (Array.isArray(value)) raw = value;
+  else if (typeof value === 'string') raw = value.split(',');
+  else if (value !== undefined && value !== null) errors.tags = 'Tags must be a list.';
+
+  const tags = [];
+  for (const item of raw) {
+    const tag = clean(item).replace(/\s+/g, ' ');
+    if (!tag) continue;
+    if (tag.length < 2 || tag.length > 24 || !TAG_RE.test(tag)) {
+      errors.tags = 'Each tag must be 2–24 letters, numbers or spaces (e.g. "Unit 3").';
+      break;
+    }
+    if (!tags.some((t) => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
+  }
+  if (tags.length > MAX_TAGS) errors.tags = `Use at most ${MAX_TAGS} tags.`;
+  return { data: tags, errors };
+}
+
 /** Converts "12" -> 12, anything invalid -> null. */
 function toId(value) {
   const n = Number(value);
@@ -92,6 +120,8 @@ module.exports = {
   validateRegistration,
   validateDoubt,
   validateAnswer,
+  validateTags,
+  MAX_TAGS,
   toId,
   hasErrors,
 };

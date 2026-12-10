@@ -51,7 +51,35 @@ function openDatabase(dbPath) {
   if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;'); // better concurrency
   db.exec(schemaSql);                                            // create tables if they don't exist
   addTransactionHelper(db);
+  migrate(db);                                                   // upgrade databases made by older versions
   return db;
+}
+
+/**
+ * Upgrades a database created before a schema change. CREATE TABLE IF NOT
+ * EXISTS adds new tables, but SQLite cannot change a CHECK constraint on an
+ * existing table, so the notifications table is rebuilt once to allow the
+ * new 'accepted' type. Existing notifications are copied across unchanged.
+ */
+function migrate(db) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'").get();
+  if (!row || row.sql.includes("'accepted'")) return;
+
+  const create = schemaSql.match(/CREATE TABLE IF NOT EXISTS notifications \([\s\S]*?\n\);/)[0];
+  const index = schemaSql.match(/CREATE INDEX IF NOT EXISTS idx_notifications_user[^;]*;/)[0];
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.transaction(() => {
+      db.exec(create.replace('IF NOT EXISTS notifications', 'notifications_new'));
+      db.exec(`INSERT INTO notifications_new (id, user_id, actor_id, doubt_id, type, message, is_read, created_at)
+               SELECT id, user_id, actor_id, doubt_id, type, message, is_read, created_at FROM notifications`);
+      db.exec('DROP TABLE notifications');
+      db.exec('ALTER TABLE notifications_new RENAME TO notifications');
+      db.exec(index);
+    })();
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 /** True when an error is a UNIQUE constraint violation (e.g. duplicate email). */

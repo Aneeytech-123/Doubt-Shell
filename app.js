@@ -16,6 +16,7 @@ const helmet = require('helmet');
 const config = require('./config');
 const SQLiteSessionStore = require('./database/sessionStore');
 const { createMailer } = require('./services/mailer');
+const { createEventBus } = require('./services/events');
 const { loadUser } = require('./middleware/auth');
 const { verifyCsrf } = require('./middleware/csrf');
 const { notFound, errorHandler } = require('./middleware/errors');
@@ -24,12 +25,14 @@ const createAuthRouter = require('./routes/auth');
 const subjectRoutes = require('./routes/subjects');
 const doubtRoutes = require('./routes/doubts');
 const notificationRoutes = require('./routes/notifications');
+const eventRoutes = require('./routes/events');
 const pageRoutes = require('./routes/pages');
 
-function createApp({ db, mailer = createMailer() }) {
+function createApp({ db, mailer = createMailer(), events = createEventBus() }) {
   const app = express();
   app.locals.db = db;
   app.locals.mailer = mailer;
+  app.locals.events = events; // live updates (Server-Sent Events)
 
   if (config.isProduction) app.set('trust proxy', 1); // needed behind Render/Railway HTTPS proxies
   app.disable('x-powered-by');
@@ -76,6 +79,7 @@ function createApp({ db, mailer = createMailer() }) {
   app.use('/api/subjects', subjectRoutes);
   app.use('/api/doubts', doubtRoutes);
   app.use('/api/notifications', notificationRoutes);
+  app.use('/api/events', eventRoutes);
 
   // ---------- HTML pages & static files ----------
   app.use(pageRoutes);

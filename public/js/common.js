@@ -94,6 +94,13 @@ const DB = (() => {
     return el('span', { class: 'pill pill-student' }, icon('graduation-cap'), `${user.className}-${user.division}`);
   }
 
+  /** Small label for a topic tag, e.g. "# Unit 3". Pass onclick to make it a filter button. */
+  function tagChip(name, onclick) {
+    return onclick
+      ? el('button', { class: 'tag-chip', type: 'button', onclick, title: `Show doubts tagged "${name}"` }, icon('tag'), name)
+      : el('span', { class: 'tag-chip' }, icon('tag'), name);
+  }
+
   const STATUS = {
     unanswered: { label: 'Unanswered', icon: 'circle-help' },
     answered: { label: 'Answered', icon: 'message-square' },
@@ -206,23 +213,71 @@ const DB = (() => {
         el('span', { class: 'nav-user' }, avatar(user, true), el('span', { text: user.fullName }))
       );
       updateUnreadBadge();
+      startLive();
+      // The server pushes the new unread count whenever a notification arrives.
+      onLive((type, data) => {
+        if ((type === 'ready' || type === 'notification') && typeof data.unread === 'number') setUnreadBadge(data.unread);
+      });
     }
     refreshIcons();
     return user;
   }
 
-  async function updateUnreadBadge() {
+  function setUnreadBadge(unread) {
     const badge = document.getElementById('nav-unread');
-    if (!badge) return 0;
+    if (!badge) return;
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.classList.toggle('hidden', unread === 0);
+    badge.setAttribute('aria-label', `${unread} unread`);
+  }
+
+  async function updateUnreadBadge() {
+    if (!document.getElementById('nav-unread')) return 0;
     try {
       const { unread } = await api('/api/notifications/unread-count');
-      badge.textContent = unread > 99 ? '99+' : String(unread);
-      badge.classList.toggle('hidden', unread === 0);
-      badge.setAttribute('aria-label', `${unread} unread`);
+      setUnreadBadge(unread);
       return unread;
     } catch {
       return 0;
     }
+  }
+
+  // ---------------------------------------------------------------
+  // Live updates with Server-Sent Events
+  // One EventSource per page. It sends the session cookie automatically and
+  // reconnects by itself if the server restarts or the network drops.
+  // ---------------------------------------------------------------
+  let liveSource = null;
+  let liveStatus = 'connecting';
+  const liveListeners = new Set();
+
+  function emitLive(type, data) {
+    for (const listener of liveListeners) listener(type, data);
+  }
+
+  function startLive() {
+    if (liveSource || !('EventSource' in window)) return;
+    liveSource = new EventSource('/api/events');
+    for (const type of ['ready', 'room', 'notification']) {
+      liveSource.addEventListener(type, (event) => {
+        let data = {};
+        try { data = JSON.parse(event.data); } catch { /* ignore malformed message */ }
+        emitLive(type, data);
+      });
+    }
+    liveSource.addEventListener('open', () => { liveStatus = 'live'; emitLive('status', { status: liveStatus }); });
+    liveSource.addEventListener('error', () => {
+      // CLOSED means the server refused (e.g. logged out); CONNECTING means it will retry.
+      liveStatus = liveSource.readyState === EventSource.CLOSED ? 'offline' : 'connecting';
+      emitLive('status', { status: liveStatus });
+    });
+  }
+
+  /** Listen to live events: listener(type, data). Returns a function that stops listening. */
+  function onLive(listener) {
+    liveListeners.add(listener);
+    listener('status', { status: 'EventSource' in window ? liveStatus : 'offline' });
+    return () => liveListeners.delete(listener);
   }
 
   /** Disables a button and changes its label while a request is running. */
@@ -240,9 +295,9 @@ const DB = (() => {
   }
 
   return {
-    loadSession, api, el, icon, refreshIcons, avatar, rolePill, statusPill,
+    loadSession, api, el, icon, refreshIcons, avatar, rolePill, statusPill, tagChip,
     formatDate, timeAgo, timeEl, toast, showFieldErrors, clearFieldErrors, showAlert,
-    renderNav, updateUnreadBadge, withBusy,
+    renderNav, updateUnreadBadge, withBusy, onLive,
   };
 })();
 

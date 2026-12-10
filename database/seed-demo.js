@@ -71,6 +71,39 @@ db.transaction(() => {
     'I see app.use(express.json()) in every Express tutorial. What happens if I remove it?', 'resolved').lastInsertRowid;
   addAnswer.run(wtDoubt, s2, 'It is middleware that parses JSON request bodies into req.body. Without it, req.body is undefined for JSON requests.');
   db.prepare("UPDATE doubts SET resolved_by = ?, resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(s1, wtDoubt);
+
+  // --- Upvotes, accepted answers and tags (for the newer features) ---
+  // Student Two's answer to the WT doubt is upvoted by the professor and accepted by Student One.
+  const wtAnswer = db.prepare('SELECT id FROM answers WHERE doubt_id = ?').get(wtDoubt).id;
+  db.prepare('INSERT INTO answer_votes (answer_id, user_id) VALUES (?, ?)').run(wtAnswer, prof);
+  db.prepare('INSERT INTO accepted_answers (doubt_id, answer_id, accepted_by) VALUES (?, ?, ?)').run(wtDoubt, wtAnswer, s1);
+
+  const tag = (code, doubtId, ...names) => {
+    for (const name of names) {
+      db.prepare('INSERT OR IGNORE INTO tags (subject_id, name) VALUES (?, ?)').run(subjectId(code), name);
+      const tagId = db.prepare('SELECT id FROM tags WHERE subject_id = ? AND name = ?').get(subjectId(code), name).id;
+      db.prepare('INSERT OR IGNORE INTO doubt_tags (doubt_id, tag_id) VALUES (?, ?)').run(doubtId, tagId);
+    }
+  };
+  const daaDoubt = db.prepare("SELECT id FROM doubts WHERE title = '[Demo] Why is merge sort O(n log n)?'").get().id;
+  tag('DAA', daaDoubt, 'Sorting', 'Unit 2');
+  tag('CN', cnDoubt, 'Transport layer', 'Exam');
+  tag('WT', wtDoubt, 'Express', 'Unit 4');
+
+  // A few more tagged DAA doubts so the professor's Insights chart has something to show.
+  const more = [
+    [s1, '[Demo] Quick sort worst case', 'When does quick sort become O(n^2), and how does picking a random pivot help?', 'answered', ['Sorting', 'Exam']],
+    [s2, '[Demo] Dijkstra with negative edges', 'Why does Dijkstra fail with negative edge weights? Bellman-Ford seems to handle them.', 'unanswered', ['Graphs', 'Unit 3']],
+    [s1, '[Demo] Master theorem case 2', 'How do I decide between case 2 and case 3 of the master theorem for T(n) = 2T(n/2) + n log n?', 'unanswered', ['Recurrences', 'Exam']],
+  ];
+  join.run(s2, subjectId('DAA'));
+  for (const [author, title, description, status, tags] of more) {
+    const id = addDoubt.run(subjectId('DAA'), author, title, description, status).lastInsertRowid;
+    if (status === 'answered') {
+      addAnswer.run(id, prof, 'Quick sort is O(n^2) when every pivot is the smallest or largest element, e.g. an already sorted array with the first element as pivot. A random pivot makes that very unlikely, so the expected time is O(n log n).');
+    }
+    tag('DAA', id, ...tags);
+  }
 })();
 
 db.close();

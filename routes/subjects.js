@@ -1,12 +1,14 @@
 /**
  * Subject routes: dashboard cards, room details, joining/leaving a room,
- * listing a room's doubts and posting a new doubt.
+ * listing a room's doubts (with tag filter), posting a new doubt with tags,
+ * the room's tag list and the professor-only insights.
  */
 const express = require('express');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
 const { HttpError } = require('../middleware/errors');
-const { clean, validateDoubt, hasErrors } = require('../utils/validate');
+const { clean, validateDoubt, validateTags, hasErrors } = require('../utils/validate');
 const { DOUBT_SELECT, formatDoubt } = require('../services/doubtQueries');
+const { publishRoomChange } = require('../services/events');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -92,6 +94,7 @@ router.post('/:code/join', (req, res) => {
     subject.id
   );
   const count = db.prepare('SELECT COUNT(*) AS n FROM subject_participants WHERE subject_id = ?').get(subject.id).n;
+  publishRoomChange(req.app, subject.code, 'participants-changed');
   res.json({ joined: true, participantCount: count });
 });
 
@@ -101,10 +104,11 @@ router.delete('/:code/join', (req, res) => {
   const subject = findSubject(db, req.params.code);
   db.prepare('DELETE FROM subject_participants WHERE user_id = ? AND subject_id = ?').run(req.user.id, subject.id);
   const count = db.prepare('SELECT COUNT(*) AS n FROM subject_participants WHERE subject_id = ?').get(subject.id).n;
+  publishRoomChange(req.app, subject.code, 'participants-changed');
   res.json({ joined: false, participantCount: count });
 });
 
-// GET /api/subjects/:code/doubts?status=all|unresolved|unanswered|answered|resolved&q=keyword
+// GET /api/subjects/:code/doubts?status=all|unresolved|unanswered|answered|resolved&q=keyword&tag=Unit 3
 router.get('/:code/doubts', (req, res) => {
   const db = req.app.locals.db;
   const subject = findSubject(db, req.params.code);
@@ -130,6 +134,14 @@ router.get('/:code/doubts', (req, res) => {
     params.push(pattern, pattern);
   }
 
+  const tag = clean(req.query.tag).slice(0, 24);
+  if (tag) {
+    where.push(
+      'EXISTS (SELECT 1 FROM doubt_tags dt JOIN tags t ON t.id = dt.tag_id WHERE dt.doubt_id = d.id AND t.name = ?)'
+    );
+    params.push(tag); // tags.name is COLLATE NOCASE, so "unit 3" matches "Unit 3"
+  }
+
   const rows = db
     .prepare(`${DOUBT_SELECT} WHERE ${where.join(' AND ')} ORDER BY d.created_at DESC, d.id DESC LIMIT 200`)
     .all(...params);
@@ -146,17 +158,127 @@ router.post('/:code/doubts', (req, res) => {
     throw new HttpError(403, 'Join this subject room before asking a doubt.');
   }
 
-  // Only title and description come from the form. Author, class, division
+  // Only title, description and tags come from the form. Author, class, division
   // and subject come from the session and the URL — never from the browser body.
-  const { data, errors } = validateDoubt(req.body || {});
+  const body = req.body || {};
+  const { data, errors } = validateDoubt(body);
+  const { data: tags, errors: tagErrors } = validateTags(body.tags);
+  Object.assign(errors, tagErrors);
   if (hasErrors(errors)) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
 
-  const id = db
-    .prepare('INSERT INTO doubts (subject_id, author_id, title, description) VALUES (?, ?, ?, ?)')
-    .run(subject.id, req.user.id, data.title, data.description).lastInsertRowid;
+  // The doubt and its tags are saved together, or not at all.
+  const id = db.transaction(() => {
+    const doubtId = db
+      .prepare('INSERT INTO doubts (subject_id, author_id, title, description) VALUES (?, ?, ?, ?)')
+      .run(subject.id, req.user.id, data.title, data.description).lastInsertRowid;
+
+    const addTag = db.prepare('INSERT OR IGNORE INTO tags (subject_id, name) VALUES (?, ?)');
+    const findTag = db.prepare('SELECT id FROM tags WHERE subject_id = ? AND name = ?');
+    const link = db.prepare('INSERT OR IGNORE INTO doubt_tags (doubt_id, tag_id) VALUES (?, ?)');
+    for (const name of tags) {
+      addTag.run(subject.id, name); // an existing tag keeps its original spelling
+      link.run(doubtId, findTag.get(subject.id, name).id);
+    }
+    return doubtId;
+  })();
 
   const row = db.prepare(`${DOUBT_SELECT} WHERE d.id = ?`).get(id);
+  publishRoomChange(req.app, subject.code, 'doubt-created', Number(id));
   res.status(201).json({ doubt: formatDoubt(row, req.user) });
+});
+
+// GET /api/subjects/:code/tags — tags used in this room, most used first
+router.get('/:code/tags', (req, res) => {
+  const db = req.app.locals.db;
+  const subject = findSubject(db, req.params.code);
+  const tags = db
+    .prepare(
+      `SELECT t.name, COUNT(dt.doubt_id) AS doubts
+       FROM tags t JOIN doubt_tags dt ON dt.tag_id = t.id
+       WHERE t.subject_id = ?
+       GROUP BY t.id
+       ORDER BY doubts DESC, t.name COLLATE NOCASE
+       LIMIT 50`
+    )
+    .all(subject.id);
+  res.json({ tags: tags.map((t) => ({ name: t.name, doubts: t.doubts })) });
+});
+
+// GET /api/subjects/:code/insights — professors only: where students struggle
+router.get('/:code/insights', requireRole('professor'), (req, res) => {
+  const db = req.app.locals.db;
+  const subject = findSubject(db, req.params.code);
+
+  const totals = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(status = 'unanswered'), 0) AS unanswered,
+              COALESCE(SUM(status = 'answered'), 0)   AS answered,
+              COALESCE(SUM(status = 'resolved'), 0)   AS resolved
+       FROM doubts WHERE subject_id = ?`
+    )
+    .get(subject.id);
+
+  // Average minutes from asking a doubt to its first answer.
+  const timing = db
+    .prepare(
+      `SELECT AVG((julianday(first_at) - julianday(created_at)) * 1440) AS avg_minutes, COUNT(*) AS answered
+       FROM (SELECT d.created_at,
+                    (SELECT MIN(a.created_at) FROM answers a WHERE a.doubt_id = d.id) AS first_at
+             FROM doubts d WHERE d.subject_id = ?)
+       WHERE first_at IS NOT NULL`
+    )
+    .get(subject.id);
+
+  const professorAnswered = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM doubts d
+       WHERE d.subject_id = ? AND EXISTS (
+         SELECT 1 FROM answers a JOIN users u ON u.id = a.author_id
+         WHERE a.doubt_id = d.id AND u.role = 'professor')`
+    )
+    .get(subject.id).n;
+
+  const accepted = db
+    .prepare('SELECT COUNT(*) AS n FROM accepted_answers aa JOIN doubts d ON d.id = aa.doubt_id WHERE d.subject_id = ?')
+    .get(subject.id).n;
+
+  // Most-asked topics: GROUP BY tag with counts per status.
+  const topTags = db
+    .prepare(
+      `SELECT t.name, COUNT(*) AS doubts,
+              SUM(d.status = 'unanswered') AS unanswered,
+              SUM(d.status <> 'resolved')  AS open
+       FROM tags t
+       JOIN doubt_tags dt ON dt.tag_id = t.id
+       JOIN doubts d      ON d.id = dt.doubt_id
+       WHERE t.subject_id = ?
+       GROUP BY t.id
+       ORDER BY doubts DESC, t.name COLLATE NOCASE
+       LIMIT 8`
+    )
+    .all(subject.id);
+
+  const untagged = db
+    .prepare('SELECT COUNT(*) AS n FROM doubts d WHERE d.subject_id = ? AND NOT EXISTS (SELECT 1 FROM doubt_tags dt WHERE dt.doubt_id = d.id)')
+    .get(subject.id).n;
+
+  const waiting = db
+    .prepare(
+      `SELECT id, title, created_at FROM doubts
+       WHERE subject_id = ? AND status = 'unanswered'
+       ORDER BY created_at ASC, id ASC LIMIT 5`
+    )
+    .all(subject.id);
+
+  res.json({
+    subject: { code: subject.code, name: subject.name },
+    totals: { ...totals, acceptedAnswers: accepted, professorAnswered },
+    avgFirstAnswerMinutes: timing.answered ? Math.round(timing.avg_minutes) : null,
+    topTags: topTags.map((t) => ({ name: t.name, doubts: t.doubts, unanswered: t.unanswered, open: t.open })),
+    untagged,
+    oldestUnanswered: waiting.map((d) => ({ id: d.id, title: d.title, createdAt: d.created_at })),
+  });
 });
 
 module.exports = router;

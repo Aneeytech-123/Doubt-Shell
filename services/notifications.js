@@ -4,7 +4,7 @@
  */
 const config = require('../config');
 
-function notify(db, mailer, { userId, actorId, doubtId, type, message, emailSubject, subjectCode }) {
+function notify(db, mailer, { userId, actorId, doubtId, type, message, emailSubject, subjectCode, events }) {
   const result = db
     .prepare(
       'INSERT INTO notifications (user_id, actor_id, doubt_id, type, message) VALUES (?, ?, ?, ?, ?)'
@@ -24,6 +24,12 @@ function notify(db, mailer, { userId, actorId, doubtId, type, message, emailSubj
         text: `Hi ${recipient.full_name},\n\n${message}\n\nOpen the discussion: ${link}\n\n— DoubtBridge`,
       });
     }
+  }
+
+  // Live update: push the new unread count to the receiver's open tabs.
+  if (events) {
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0').get(userId);
+    events.publish({ type: 'notification', userId, unread: n, notificationType: type });
   }
 
   return result.lastInsertRowid;
